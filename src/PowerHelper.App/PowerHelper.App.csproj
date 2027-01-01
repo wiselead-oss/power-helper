@@ -32,7 +32,7 @@
       a plain MAJOR.MINOR.PATCH string with no pre-release suffix) and is kept in sync by
       Release Please and overridden at publish time by release.yml.
     -->
-    <ApplicationDisplayVersion>0.1.2</ApplicationDisplayVersion> <!-- x-release-please-version -->
+    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion> <!-- x-release-please-version -->
     <ApplicationVersion>1</ApplicationVersion>
 
     <!--

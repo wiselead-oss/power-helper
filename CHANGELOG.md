@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0](https://github.com/wiselead-oss/power-helper/compare/v0.1.2...v0.2.0) (2027-01-01)
+
+
+### Added
+
+* adopt SemVer, Conventional Commits, Release Please, and MinVer ([47e5d0a](https://github.com/wiselead-oss/power-helper/commit/47e5d0a443bf4c80490203898d8b1dd11d741948))
+* adopt SemVer, Conventional Commits, Release Please, and MinVer ([8548c4a](https://github.com/wiselead-oss/power-helper/commit/8548c4a24656e4b453f51498c990e1451f0e3370))
+
 ## [0.2.0] - 2026-08-08
 
 A UX pass over both surfaces, and the settings window rebuilt on .NET MAUI. See
