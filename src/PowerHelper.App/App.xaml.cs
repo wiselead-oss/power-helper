@@ -3,6 +3,7 @@ using PowerHelper.App.Pages;
 using PowerHelper.App.Services;
 using PowerHelper.Core;
 using PowerHelper.Models;
+using PowerHelper.Versioning;
 #if WINDOWS
 using Microsoft.UI.Windowing;
 using PowerHelper.App.Platforms.Windows;
@@ -281,7 +282,7 @@ public partial class App : Application
             return;
         }
 
-        var version = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
+        var version = AppVersion.FromAssembly(Assembly.GetExecutingAssembly());
         var update = await _engine.CheckForUpdatesAsync(version);
 
 #if WINDOWS

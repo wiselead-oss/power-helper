@@ -26,12 +26,14 @@
     <ApplicationTitle>Power Helper</ApplicationTitle>
     <ApplicationId>com.daraoladapo.powerhelper</ApplicationId>
 
-    <!-- Baseline for local/dev builds - keep this matching the latest git tag. The release
-         workflow overrides it with the exact tag version at publish time regardless, so this
-         only drifts between releases, never for an actual published build. -->
-    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+    <!--
+      Assembly/file/informational versions come from MinVer (Directory.Build.props) using git
+      tags. ApplicationDisplayVersion stays here for MAUI bundle metadata (Mac Catalyst requires
+      a plain MAJOR.MINOR.PATCH string with no pre-release suffix) and is kept in sync by
+      Release Please and overridden at publish time by release.yml.
+    -->
+    <ApplicationDisplayVersion>0.1.2</ApplicationDisplayVersion> <!-- x-release-please-version -->
     <ApplicationVersion>1</ApplicationVersion>
-    <Version>0.2.0</Version>
 
     <!--
       Unpackaged, and it has to be. The app enables and disables a PCI device, which needs

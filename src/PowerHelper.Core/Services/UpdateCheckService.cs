@@ -1,10 +1,11 @@
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PowerHelper.Versioning;
 
 namespace PowerHelper.Services;
 
-public readonly record struct UpdateInfo(Version LatestVersion, string ReleaseUrl);
+public readonly record struct UpdateInfo(SemanticVersion LatestVersion, string ReleaseUrl);
 
 /// <summary>
 /// Checks GitHub's Releases API for a newer tagged version than the one currently running.
@@ -17,7 +18,7 @@ public sealed class UpdateCheckService
 
     private static readonly HttpClient HttpClient = BuildClient();
 
-    public async Task<UpdateInfo?> CheckForUpdateAsync(Version currentVersion)
+    public async Task<UpdateInfo?> CheckForUpdateAsync(SemanticVersion currentVersion)
     {
         try
         {
@@ -29,8 +30,7 @@ public sealed class UpdateCheckService
                 return null;
             }
 
-            var versionText = release.TagName.StartsWith('v') ? release.TagName[1..] : release.TagName;
-            if (!Version.TryParse(versionText, out var latestVersion))
+            if (!SemanticVersion.TryParse(release.TagName, out var latestVersion))
             {
                 return null;
             }

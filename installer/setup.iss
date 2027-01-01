@@ -9,6 +9,9 @@
 #ifndef AppVersion
 #define AppVersion "0.0.0"
 #endif
+#ifndef AppVersionNumeric
+#define AppVersionNumeric "0.0.0.0"
+#endif
 #ifndef SourceDir
 #define SourceDir "..\publish"
 #endif
@@ -18,6 +21,7 @@
 AppId={{F688EA3B-B031-4F19-8B17-EE831F630BA6}
 AppName=Power Helper
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
 AppPublisher=Dara Oladapo
 AppPublisherURL=https://github.com/wiselead-oss/power-helper
 AppUpdatesURL=https://github.com/wiselead-oss/power-helper/releases

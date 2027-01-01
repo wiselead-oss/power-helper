@@ -92,18 +92,18 @@ The solution is two projects:
 - **`src/PowerHelper.Core`** — the services that talk to hardware, the engine that owns settings and policy, and the notification-area icon.
 - **`src/PowerHelper.App`** — the .NET MAUI settings window.
 
-See [DESIGN.md](DESIGN.md) for why the split falls there, and [docs/UX-AUDIT.md](docs/UX-AUDIT.md) for the UX audit the current UI came out of.
+See [DESIGN.md](DESIGN.md) for why the split falls there, [docs/UX-AUDIT.md](docs/UX-AUDIT.md) for the UX audit the current UI came out of, and [docs/VERSIONING.md](docs/VERSIONING.md) for the SemVer, Conventional Commits, Release Please, and MinVer versioning workflow.
 
 ### Building the installer locally
 
-Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`choco install innosetup`). Publish a self-contained build first, then compile the installer against the output directory:
+Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`choco install innosetup`). Publish a self-contained build first, then compile the installer against the output directory (MinVer derives the version from git tags automatically, or you can pass `MinVerVersionOverride`):
 
 ```
-dotnet publish src/PowerHelper.App/PowerHelper.App.csproj -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:Version=0.2.0 -o publish
-iscc /DAppVersion=0.2.0 /DSourceDir="%cd%\publish" installer\setup.iss
+dotnet publish src/PowerHelper.App/PowerHelper.App.csproj -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:MinVerVersionOverride=0.2.0 -p:ApplicationDisplayVersion=0.2.0 -o publish
+iscc /DAppVersion=0.2.0 /DAppVersionNumeric=0.2.0.0 /DSourceDir="%cd%\publish" installer\setup.iss
 ```
 
-Output lands in `installer-output\`. CI (`.github/workflows/release.yml`) runs the same two steps automatically on every version tag.
+Output lands in `installer-output\`. Release Please and `.github/workflows/release.yml` automate version bumps, changelog updates, and release builds on `main` (see [docs/VERSIONING.md](docs/VERSIONING.md)).
 
 ## License
 

@@ -4,6 +4,7 @@ using PowerHelper.Core;
 using PowerHelper.Abstractions;
 using PowerHelper.Models;
 using PowerHelper.Services;
+using PowerHelper.Versioning;
 #if WINDOWS
 using PowerHelper.Windows;
 #endif
@@ -38,9 +39,8 @@ public partial class SettingsPage : ContentPage
         LoadFromSettings();
         Render(_engine.LastStatus);
 
-        VersionLabel.Text = Assembly.GetExecutingAssembly().GetName().Version is { } version
-            ? $"v{version.Major}.{version.Minor}.{version.Build}"
-            : "dev build";
+        var version = AppVersion.FromAssembly(Assembly.GetExecutingAssembly());
+        VersionLabel.Text = $"v{version.DisplayString}";
 
         _engine.StatusChanged += OnEngineStatusChanged;
         _engine.SettingsChanged += OnEngineSettingsChanged;

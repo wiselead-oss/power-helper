@@ -4,4 +4,7 @@
     <Project Path="src/PowerHelper.Core/PowerHelper.Core.csproj" />
     <Project Path="src/PowerHelper.Windows/PowerHelper.Windows.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PowerHelper.Core.Tests/PowerHelper.Core.Tests.csproj" />
+  </Folder>
 </Solution>

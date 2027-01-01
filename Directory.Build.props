@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Single source of truth for build versioning across every project in the repository.
+      MinVer derives Semantic Version 2.0.0 values directly from git tags prefixed with "v":
+
+        - On a tagged commit (e.g. v0.2.0):          0.2.0
+        - Between tags (e.g. 3 commits after v0.1.2): 0.1.3-dev.0.3
+        - Explicitly overridden in CI publish:        -p:MinVerVersionOverride=0.2.0
+
+      See docs/VERSIONING.md for the full SemVer + Conventional Commits + Release Please workflow.
+    -->
+    <MinVerTagPrefix>v</MinVerTagPrefix>
+    <MinVerDefaultPreReleaseIdentifiers>dev.0</MinVerDefaultPreReleaseIdentifiers>
+    <MinVerAutoIncrement>patch</MinVerAutoIncrement>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsTestProject)' != 'true'">
+    <PackageReference Include="MinVer" Version="6.0.0" PrivateAssets="All" />
+  </ItemGroup>
+</Project>
