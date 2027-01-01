@@ -60,8 +60,29 @@ public partial class SettingsPage : ContentPage
     /// </summary>
     private void ApplyCapabilities()
     {
-        Gate(_engine.GpuSupport, GpuRowDescription, AutoDisableGpuSwitch, ManualGpuButton);
+        Gate(
+            _engine.GpuSupport,
+            GpuRowDescription,
+            AutoDisableGpuSwitch,
+            AutoDisableGpuOnAcSwitch,
+            AllowlistEntry,
+            AddAllowlistButton,
+            BrowseAllowlistButton,
+            ManualGpuButton);
         GpuChip.IsVisible = _engine.GpuSupport.IsSupported;
+
+        if (!_engine.GpuSupport.IsSupported)
+        {
+            if (_engine.GpuSupport.Reason is { Length: > 0 } gpuReason)
+            {
+                GpuOnAcDescription.Text = gpuReason;
+                AllowlistDescription.Text = gpuReason;
+            }
+        }
+        else if (!_engine.ProcessMonitorSupport.IsSupported)
+        {
+            Gate(_engine.ProcessMonitorSupport, AllowlistDescription, AllowlistEntry, AddAllowlistButton, BrowseAllowlistButton);
+        }
 
         Gate(_engine.PowerProfileSupport, PowerPlanDescription, PowerPlanSwitch);
         Gate(_engine.BatteryConservationSupport, BatteryConservationDescription, BatteryConservationSwitch);
@@ -117,6 +138,7 @@ public partial class SettingsPage : ContentPage
         _accentColor = dark ? Color.FromArgb("#4CC2FF") : Color.FromArgb("#005A9E");
 #endif
         Render(_engine.LastStatus);
+        RebuildAllowlistRows();
     }
 
     // ---------------------------------------------------------------- rendering
@@ -158,14 +180,26 @@ public partial class SettingsPage : ContentPage
 
         if (snapshot.GpuPresent)
         {
-            GpuStateLabel.Text = snapshot.GpuEnabled ? "Discrete GPU on" : "Discrete GPU off";
+            GpuStateLabel.Text = snapshot.GpuEnabled
+                ? (snapshot.ActiveDgpuApps.Count > 0
+                    ? $"Discrete GPU on · {FormatActiveApps(snapshot.ActiveDgpuApps)}"
+                    : "Discrete GPU on")
+                : "Discrete GPU off";
             if (!_gpuActionInFlight)
             {
                 ManualGpuButton.Text = snapshot.GpuEnabled ? "Disable now" : "Enable now";
             }
+
+            RebuildAllowlistRows();
         }
 
         UpdateChargeMeter(snapshot);
+    }
+
+    private static string FormatActiveApps(IReadOnlyList<string> activeApps)
+    {
+        var first = DgpuAllowlist.GetDisplayName(activeApps[0]);
+        return activeApps.Count == 1 ? first : $"{first} +{activeApps.Count - 1}";
     }
 
     private void UpdateChargeMeter(StatusSnapshot snapshot)
@@ -200,6 +234,7 @@ public partial class SettingsPage : ContentPage
         var settings = _engine.Settings;
 
         AutoDisableGpuSwitch.IsToggled = settings.AutoDisableDgpuOnBattery;
+        AutoDisableGpuOnAcSwitch.IsToggled = settings.AutoDisableDgpuOnAc;
         PowerPlanSwitch.IsToggled = settings.AutoSwitchPowerPlanOnBattery;
         BatteryConservationSwitch.IsToggled = settings.BatteryConservationModeEnabled;
         RefreshRateSwitch.IsToggled = settings.ThrottleRefreshRateOnBattery;
@@ -224,7 +259,142 @@ public partial class SettingsPage : ContentPage
         ThresholdRow.IsEnabled = settings.LowBatteryWarningEnabled;
         ThresholdRow.Opacity = ThresholdRow.IsEnabled ? 1 : 0.4;
 
+        RebuildAllowlistRows();
+
         _suppressEvents = false;
+    }
+
+    private string? _lastAllowlistRenderKey;
+
+    private void RebuildAllowlistRows(bool force = false)
+    {
+        var entries = _engine.Settings.DgpuAllowlistApps;
+        var activeApps = _engine.LastStatus.ActiveDgpuApps ?? [];
+        var gpuSupported = _engine.GpuSupport.IsSupported;
+        var theme = Application.Current?.RequestedTheme ?? AppTheme.Unspecified;
+        var renderKey = $"{theme}|{_gpuActionInFlight}|{gpuSupported}|{string.Join('\u001f', entries)}||{string.Join('\u001f', activeApps)}";
+
+        if (!force && string.Equals(_lastAllowlistRenderKey, renderKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastAllowlistRenderKey = renderKey;
+
+        AllowlistList.Children.Clear();
+        AllowlistEmptyLabel.IsVisible = entries.Count == 0;
+
+        foreach (var entry in entries)
+        {
+            var displayName = DgpuAllowlist.GetDisplayName(entry);
+            var isRunning = activeApps.Any(active => DgpuAllowlist.AreEquivalent(active, entry));
+            var canLaunch = gpuSupported && _engine.CanLaunchApp(entry);
+
+            var titleRow = new HorizontalStackLayout
+            {
+                Spacing = 8,
+                VerticalOptions = LayoutOptions.Center,
+            };
+            titleRow.Children.Add(new Label
+            {
+                Text = displayName,
+                FontSize = 13,
+                FontAttributes = FontAttributes.Bold,
+                TextColor = Token("TextPrimary"),
+                VerticalOptions = LayoutOptions.Center,
+            });
+
+            if (isRunning)
+            {
+                titleRow.Children.Add(new Border
+                {
+                    BackgroundColor = Token("Card"),
+                    Stroke = new SolidColorBrush(Token("CardStroke")),
+                    StrokeThickness = 1,
+                    StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 4 },
+                    Padding = new Thickness(6, 1),
+                    VerticalOptions = LayoutOptions.Center,
+                    Content = new Label
+                    {
+                        Text = "Running",
+                        FontSize = 11,
+                        TextColor = Token("TextSecondary"),
+                    },
+                });
+            }
+
+            var detailLabel = new Label
+            {
+                Text = DgpuAllowlist.IsFullPath(entry) ? entry : "Matches by process name",
+                FontSize = 11,
+                TextColor = Token("TextSecondary"),
+                LineBreakMode = LineBreakMode.MiddleTruncation,
+            };
+
+            var infoStack = new VerticalStackLayout
+            {
+                Spacing = 2,
+                VerticalOptions = LayoutOptions.Center,
+                Children = { titleRow, detailLabel },
+            };
+
+            var actionsStack = new HorizontalStackLayout
+            {
+                Spacing = 6,
+                VerticalOptions = LayoutOptions.Center,
+            };
+
+            if (canLaunch)
+            {
+                var launchButton = new Button
+                {
+                    Text = "Launch",
+                    FontSize = 12,
+                    Padding = new Thickness(10, 4),
+                    IsEnabled = !_gpuActionInFlight,
+                };
+                SemanticProperties.SetDescription(launchButton, $"Launch {displayName} with discrete GPU");
+                var capturedEntry = entry;
+                launchButton.Clicked += (_, _) => OnLaunchAllowlistAppClicked(capturedEntry, launchButton);
+                actionsStack.Children.Add(launchButton);
+            }
+
+            var removeButton = new Button
+            {
+                Text = "Remove",
+                FontSize = 12,
+                Padding = new Thickness(10, 4),
+                IsEnabled = gpuSupported,
+            };
+            SemanticProperties.SetDescription(removeButton, $"Remove {displayName} from discrete GPU allowlist");
+            var entryToRemove = entry;
+            removeButton.Clicked += (_, _) => _engine.RemoveDgpuAllowlistApp(entryToRemove);
+            actionsStack.Children.Add(removeButton);
+
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto),
+                },
+                ColumnSpacing = 10,
+            };
+            rowGrid.Add(infoStack, 0, 0);
+            rowGrid.Add(actionsStack, 1, 0);
+
+            var itemBorder = new Border
+            {
+                BackgroundColor = Token("SubtleFill"),
+                Stroke = new SolidColorBrush(Token("CardStroke")),
+                StrokeThickness = 1,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 6 },
+                Padding = new Thickness(10, 8),
+                Content = rowGrid,
+            };
+
+            AllowlistList.Children.Add(itemBorder);
+        }
     }
 
     // ---------------------------------------------------------------- messages
@@ -266,6 +436,103 @@ public partial class SettingsPage : ContentPage
 
         _engine.Settings.AutoDisableDgpuOnBattery = e.Value;
         _engine.NotifySettingsChanged();
+    }
+
+    private void OnAutoDisableGpuOnAcToggled(object? sender, ToggledEventArgs e)
+    {
+        if (_suppressEvents)
+        {
+            return;
+        }
+
+        _engine.Settings.AutoDisableDgpuOnAc = e.Value;
+        _engine.NotifySettingsChanged();
+    }
+
+    private void OnAddAllowlistAppClicked(object? sender, EventArgs e)
+    {
+        var raw = AllowlistEntry.Text;
+        var normalized = DgpuAllowlist.NormalizeEntry(raw);
+        if (normalized is null)
+        {
+            return;
+        }
+
+        if (!_engine.AddDgpuAllowlistApp(normalized))
+        {
+            ShowMessage($"{DgpuAllowlist.GetDisplayName(normalized)} is already in the allowlist.", critical: false);
+            return;
+        }
+
+        AllowlistEntry.Text = string.Empty;
+    }
+
+    private async void OnBrowseAllowlistAppClicked(object? sender, EventArgs e)
+    {
+        try
+        {
+            var options = new PickOptions
+            {
+                PickerTitle = "Select an executable for the discrete GPU allowlist",
+                FileTypes = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+                {
+                    { DevicePlatform.WinUI, [".exe"] },
+                }),
+            };
+
+            var picked = await FilePicker.Default.PickAsync(options);
+            if (picked is null || string.IsNullOrWhiteSpace(picked.FullPath))
+            {
+                return;
+            }
+
+            if (!_engine.AddDgpuAllowlistApp(picked.FullPath))
+            {
+                ShowMessage($"{DgpuAllowlist.GetDisplayName(picked.FullPath)} is already in the allowlist.", critical: false);
+            }
+        }
+        catch (Exception)
+        {
+            ShowMessage("Couldn't open the file picker. You can type a process name or full path instead.", critical: false);
+        }
+    }
+
+    private async void OnLaunchAllowlistAppClicked(string entry, Button button)
+    {
+        if (_gpuActionInFlight)
+        {
+            return;
+        }
+
+        _gpuActionInFlight = true;
+        ManualGpuButton.IsEnabled = false;
+        button.IsEnabled = false;
+        button.Text = "Launching…";
+
+        try
+        {
+            var result = await _engine.LaunchWithDgpuAsync(entry);
+            var name = DgpuAllowlist.GetDisplayName(entry);
+
+            if (result == LaunchWithDgpuResult.GpuEnableFailed)
+            {
+                ShowMessage(
+                    $"Couldn't enable the discrete GPU before launching {name}. Windows refused the device change — check that the app is running elevated.",
+                    critical: true);
+            }
+            else if (result is LaunchWithDgpuResult.LaunchFailed or LaunchWithDgpuResult.InvalidApp)
+            {
+                ShowMessage(
+                    $"Couldn't launch {name}. Check that the executable still exists at that path.",
+                    critical: false);
+            }
+        }
+        finally
+        {
+            _gpuActionInFlight = false;
+            ManualGpuButton.IsEnabled = _engine.GpuSupport.IsSupported;
+            Render(_engine.LastStatus);
+        }
     }
 
     private void OnPowerPlanToggled(object? sender, ToggledEventArgs e)

@@ -4,7 +4,7 @@ A lightweight Windows tray utility for laptop power management. The discrete-GPU
 
 ## Features
 
-- **Disable the discrete GPU on battery** — hard-disables the dGPU at the device level (not just a driver preference) whenever you unplug, so nothing can wake it back up until you're on AC again. A manual "enable/disable now" override is one click away if you need the dGPU while still on battery.
+- **Disable the discrete GPU on battery (and optionally on AC)** — hard-disables the dGPU at the device level (not just a driver preference) whenever you unplug, or even on AC power if you want to keep background apps from waking it up. Define an **app allowlist** (by process name or `.exe` path) so the dGPU enables automatically when those apps run and turns back off once the last one closes, use **Launch with dGPU** for apps that probe GPUs at startup, or click the manual "enable/disable now" override anytime.
 - **Live battery status** — real percentage and time remaining/until-full, shown directly on the tray icon (no hover required) and refreshed every 30 seconds. Falls back to self-estimating the charge rate when the hardware's own reporting is unreliable, and calls out when the battery is genuinely losing charge despite being plugged in (system drawing more than the charger supplies).
 - **Power plan matched to power source** — Power saver on battery, Balanced on AC. Deliberately does *not* force High performance, since that pins CPU clock speed and ramps the fan regardless of actual heat; Performance stays a manual choice (Fn+Q or Windows Settings).
 - **Battery conservation mode** — toggles Lenovo's firmware-backed charge limiter (around 60–80%, model-dependent) through the Energy Management driver, the same path used by Lenovo Vantage.

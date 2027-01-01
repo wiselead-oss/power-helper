@@ -52,7 +52,11 @@ internal static class MacPlatformServices
                 "Not available on macOS — battery charge limiting isn't exposed as a public API to third-party Mac Catalyst apps."),
             Battery: new MacBatteryReader(powerSource),
             PowerSource: new MacPowerSourceMonitor(powerSource),
-            Startup: new MacStartupManager());
+            Startup: new MacStartupManager(),
+            ProcessMonitor: new UnsupportedAppProcessMonitor(
+                "Not available on macOS — discrete GPU switching is not available on this platform."),
+            AppLauncher: new UnsupportedAppLauncher(
+                "Not available on macOS — discrete GPU switching is not available on this platform."));
     }
 }
 

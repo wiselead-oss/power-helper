@@ -18,6 +18,19 @@ public sealed class AppSettings
 {
     public bool AutoDisableDgpuOnBattery { get; set; } = true;
 
+    /// <summary>
+    /// Keeps the discrete GPU disabled by default even while plugged in, turning it on only
+    /// when an allowlisted app is running (or via manual override). Off by default so
+    /// upgrading does not change AC behaviour unexpectedly.
+    /// </summary>
+    public bool AutoDisableDgpuOnAc { get; set; }
+
+    /// <summary>
+    /// Process names (e.g. <c>blender.exe</c>) or full executable paths that automatically
+    /// enable the discrete GPU while running and allow it to turn back off once closed.
+    /// </summary>
+    public List<string> DgpuAllowlistApps { get; set; } = [];
+
     public bool LaunchAtLogon { get; set; }
 
     public bool AutoSwitchPowerPlanOnBattery { get; set; }

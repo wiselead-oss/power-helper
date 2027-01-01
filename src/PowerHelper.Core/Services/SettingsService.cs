@@ -6,21 +6,27 @@ namespace PowerHelper.Services;
 
 public sealed class SettingsService
 {
-    private static readonly string SettingsPath = Path.Combine(
+    private static readonly string DefaultSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "PowerHelper",
         "settings.json");
+
+    private readonly string _settingsPath;
+
+    public SettingsService(string? settingsPath = null) =>
+        _settingsPath = string.IsNullOrWhiteSpace(settingsPath) ? DefaultSettingsPath : settingsPath;
 
     public AppSettings Load()
     {
         try
         {
-            if (File.Exists(SettingsPath))
+            if (File.Exists(_settingsPath))
             {
-                var json = File.ReadAllText(SettingsPath);
+                var json = File.ReadAllText(_settingsPath);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json);
                 if (settings is not null)
                 {
+                    settings.DgpuAllowlistApps = DgpuAllowlist.NormalizeList(settings.DgpuAllowlistApps);
                     return settings;
                 }
             }
@@ -36,10 +42,10 @@ public sealed class SettingsService
 
     public void Save(AppSettings settings)
     {
-        var directory = Path.GetDirectoryName(SettingsPath)!;
+        var directory = Path.GetDirectoryName(_settingsPath)!;
         Directory.CreateDirectory(directory);
 
         var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(SettingsPath, json);
+        File.WriteAllText(_settingsPath, json);
     }
 }
