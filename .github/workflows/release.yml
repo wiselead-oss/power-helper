@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_call:
+    inputs:
+      tag_name:
+        description: "Release tag to build and attach artifacts to (e.g. v0.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -13,11 +19,49 @@ jobs:
     name: Version
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      base_version: ${{ steps.version.outputs.base_version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - id: version
         shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$tag' is not a valid SemVer tag (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)."
+            exit 1
+          fi
+
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          prerelease_suffix="${BASH_REMATCH[4]:-}"
+
+          version="${tag#v}"
+          base_version="${major}.${minor}.${patch}"
+          build_number=$(( major * 10000 + minor * 100 + patch ))
+          if (( build_number < 1 )); then
+            build_number=1
+          fi
+
+          prerelease="false"
+          if [[ -n "$prerelease_suffix" ]]; then
+            prerelease="true"
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "base_version=${base_version}"
+            echo "build_number=${build_number}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows
@@ -25,6 +69,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -53,8 +100,9 @@ jobs:
           --self-contained true
           -p:WindowsPackageType=None
           -p:WindowsAppSDKSelfContained=true
-          -p:Version=${{ needs.version.outputs.version }}
-          -p:ApplicationDisplayVersion=${{ needs.version.outputs.version }}
+          -p:MinVerVersionOverride=${{ needs.version.outputs.version }}
+          -p:ApplicationDisplayVersion=${{ needs.version.outputs.base_version }}
+          -p:ApplicationVersion=${{ needs.version.outputs.build_number }}
           -o publish
 
       - name: Package portable archive
@@ -72,6 +120,7 @@ jobs:
         run: >
           "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           /DAppVersion=${{ needs.version.outputs.version }}
+          /DAppVersionNumeric=${{ needs.version.outputs.base_version }}.0
           /DSourceDir="${{ github.workspace }}\publish"
           installer\setup.iss
 
@@ -95,6 +144,9 @@ jobs:
       MACCATALYST_WORKLOAD_SET: "10.0.404.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
 
       - name: Select Xcode
         run: |
@@ -134,7 +186,9 @@ jobs:
           -f net10.0-maccatalyst
           -p:RuntimeIdentifiers=maccatalyst-x64%3Bmaccatalyst-arm64
           -p:CreatePackage=false
-          -p:ApplicationDisplayVersion=${{ needs.version.outputs.version }}
+          -p:MinVerVersionOverride=${{ needs.version.outputs.version }}
+          -p:ApplicationDisplayVersion=${{ needs.version.outputs.base_version }}
+          -p:ApplicationVersion=${{ needs.version.outputs.build_number }}
 
       # ditto rather than zip: it preserves the symlinks and extended attributes inside a
       # .app bundle, which a plain zip flattens into something macOS refuses to launch.
@@ -156,28 +210,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
 
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      # Pulls just this version's section out of CHANGELOG.md (between its "## [x.y.z]"
-      # heading and the next one, or the trailing reference-link block) so the release
-      # notes are the hand-written changelog entry, not GitHub's auto-generated
-      # compare-link stub. Uses index() rather than a dynamically-built regex - tested
-      # locally and confirmed some awk builds silently mis-escape "\[ver\]" into a bare
-      # character class that matches almost any line.
+      # Pulls just this version's section out of CHANGELOG.md — matching both Keep a Changelog
+      # ("## [x.y.z] - ...") and Release Please ("## [x.y.z](...)" / "### [x.y.z](...)")
+      # headings — so the GitHub Release body uses the changelog entry rather than a stub.
       - name: Extract changelog section
+        id: notes
         shell: bash
         run: |
+          set -euo pipefail
           awk -v ver="${{ needs.version.outputs.version }}" '
-          /^## \[/ {
+          /^##+ \[/ {
             if (found) exit
             if (index($0, "[" ver "]") > 0) { found=1; next }
           }
           found && /^\[[0-9]/ { exit }
           found { print }
           ' CHANGELOG.md > release-notes.md
+
+          if [[ -s release-notes.md ]]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
 
           # The macOS build is not signed or notarised, so Gatekeeper will refuse it on a
           # first double-click. Saying so in the notes is better than letting people
@@ -192,8 +253,11 @@ jobs:
           in the README for exactly which settings are available there and why.
           EOF
 
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           files: artifacts/**/*
           body_path: release-notes.md
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}

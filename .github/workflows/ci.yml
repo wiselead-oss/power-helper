@@ -7,14 +7,34 @@ on:
     branches: [main]
 
 jobs:
+  # Fast cross-platform unit tests for PowerHelper.Core (versioning, policy engine, etc.).
+  # Note: there is still no Linux app head (.NET MAUI has no Linux target; tracked in #3).
+  core-tests:
+    name: Core Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Test
+        run: dotnet test tests/PowerHelper.Core.Tests/PowerHelper.Core.Tests.csproj --configuration Release
+
   # One job per head, because each needs a different workload and a different host. There is
-  # deliberately no Linux job: .NET MAUI has no Linux target at all, so there is nothing to
+  # deliberately no Linux app job: .NET MAUI has no Linux target at all, so there is nothing to
   # build. That is tracked in issue #3 rather than faked with a job that only builds Core.
   windows:
     name: Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -28,8 +48,8 @@ jobs:
       # two evaluate the self-contained/RuntimeIdentifier graph differently, so the build
       # asked for runtime packs the restore hadn't been told to fetch.
       #
-      # Builds the whole solution: on Windows that covers Core, the Windows implementations
-      # and the app head.
+      # Builds the whole solution: on Windows that covers Core, the Windows implementations,
+      # the app head, and the Core test project.
       - name: Build
         run: dotnet build --configuration Release
 
@@ -45,6 +65,8 @@ jobs:
       MACCATALYST_WORKLOAD_SET: "10.0.404.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Select Xcode
         run: |

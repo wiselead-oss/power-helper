@@ -1,6 +1,7 @@
 using PowerHelper.Abstractions;
 using PowerHelper.Models;
 using PowerHelper.Services;
+using PowerHelper.Versioning;
 
 namespace PowerHelper.Core;
 
@@ -412,7 +413,7 @@ public sealed class PowerHelperEngine : IDisposable
 
     // ---------------------------------------------------------------- updates
 
-    public async Task<UpdateInfo?> CheckForUpdatesAsync(Version currentVersion)
+    public async Task<UpdateInfo?> CheckForUpdatesAsync(SemanticVersion currentVersion)
     {
         var update = await _updateCheckService.CheckForUpdateAsync(currentVersion).ConfigureAwait(false);
         if (update is { } found)
