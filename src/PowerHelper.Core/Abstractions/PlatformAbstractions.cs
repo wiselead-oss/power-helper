@@ -130,8 +130,37 @@ public interface IStartupManager
 }
 
 /// <summary>
+/// Watches running processes matching user-configured allowlist entries (process names or
+/// full executable paths) and raises <see cref="RunningWatchedAppsChanged"/> whenever the
+/// active set changes.
+/// </summary>
+public interface IAppProcessMonitor : IDisposable
+{
+    CapabilitySupport Support { get; }
+
+    void SetWatchedApps(IReadOnlyList<string> apps);
+
+    IReadOnlyList<string> GetRunningWatchedApps();
+
+    event Action<IReadOnlyList<string>>? RunningWatchedAppsChanged;
+}
+
+/// <summary>
+/// Launches an allowlisted executable (on Windows, de-elevated as the desktop user when
+/// possible) after Power Helper has enabled the discrete GPU.
+/// </summary>
+public interface IAppLauncher
+{
+    CapabilitySupport Support { get; }
+
+    bool CanLaunch(string entry);
+
+    bool Launch(string entry);
+}
+
+/// <summary>
 /// The full set of platform services the engine drives. Grouped into one type so a new OS
-/// head is a single registration rather than seven, and so a partial port is impossible to
+/// head is a single registration rather than nine, and so a partial port is impossible to
 /// write by accident - every member has to be answered, even if the answer is a stub.
 /// </summary>
 public sealed record PlatformServices(
@@ -142,4 +171,6 @@ public sealed record PlatformServices(
     IBatteryConservationController BatteryConservation,
     IBatteryReader Battery,
     IPowerSourceMonitor PowerSource,
-    IStartupManager Startup);
+    IStartupManager Startup,
+    IAppProcessMonitor ProcessMonitor,
+    IAppLauncher AppLauncher);

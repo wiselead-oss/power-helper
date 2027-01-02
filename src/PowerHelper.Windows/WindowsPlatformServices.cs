@@ -21,5 +21,7 @@ public static class WindowsPlatformServices
         new WindowsBatteryConservationController(),
         new WindowsBatteryReader(),
         new WindowsPowerSourceMonitor(),
-        new WindowsStartupManager());
+        new WindowsStartupManager(),
+        new WindowsAppProcessMonitor(),
+        new WindowsAppLauncher());
 }

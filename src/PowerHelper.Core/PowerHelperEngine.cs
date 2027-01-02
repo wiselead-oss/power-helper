@@ -13,12 +13,23 @@ public enum GpuActionResult
     Busy,
 }
 
+public enum LaunchWithDgpuResult
+{
+    Succeeded,
+    GpuEnableFailed,
+    LaunchFailed,
+    InvalidApp,
+    Unsupported,
+    Busy,
+}
+
 /// <summary>One consistent read of everything the tray and the window both display.</summary>
 public readonly record struct StatusSnapshot(
     BatteryStatus Battery,
     GpuState Gpu,
     bool GpuPresent,
-    bool OnBattery)
+    bool OnBattery,
+    IReadOnlyList<string> ActiveDgpuApps)
 {
     public bool GpuEnabled => GpuPresent && Gpu != GpuState.Disabled;
 }
@@ -50,9 +61,14 @@ public sealed class PowerHelperEngine : IDisposable
     public static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan ActivePollInterval = TimeSpan.FromSeconds(5);
 
+    private static readonly TimeSpan DefaultAppExitDisableDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultLaunchGracePeriod = TimeSpan.FromSeconds(15);
+
     private readonly PlatformServices _platform;
-    private readonly SettingsService _settingsService = new();
+    private readonly SettingsService _settingsService;
     private readonly UpdateCheckService _updateCheckService = new();
+    private readonly TimeSpan _appExitDisableDelay;
+    private readonly TimeSpan _launchGracePeriod;
 
     // Every device call and every status read passes through this. The platform
     // implementations are all slow enough to overlap - process launches, WMI, D-Bus - and a
@@ -61,6 +77,16 @@ public sealed class PowerHelperEngine : IDisposable
     private readonly SemaphoreSlim _hardwareGate = new(1, 1);
 
     private readonly System.Threading.Timer _pollTimer;
+    private readonly System.Threading.Timer _appExitDisableTimer;
+
+    private readonly object _allowlistLock = new();
+    private IReadOnlyList<string> _activeDgpuApps = [];
+    private DateTimeOffset _launchGraceUntilUtc = DateTimeOffset.MinValue;
+
+    // Coalesces policy-apply requests so a transition arriving while a status read or earlier
+    // apply holds _hardwareGate is never dropped, yet bursts collapse into one trailing pass.
+    private int _applyRequested;
+    private int _applyLoopActive;
 
     private bool _lowBatteryWarningShown;
     private bool _disposed;
@@ -84,6 +110,10 @@ public sealed class PowerHelperEngine : IDisposable
 
     public CapabilitySupport StartupSupport => _platform.Startup.Support;
 
+    public CapabilitySupport ProcessMonitorSupport => _platform.ProcessMonitor.Support;
+
+    public CapabilitySupport AppLauncherSupport => _platform.AppLauncher.Support;
+
     /// <summary>Names the battery power profile for the UI - "Power saver", "Low Power Mode".</summary>
     public string BatteryProfileName => _platform.PowerProfile.BatteryProfileName;
 
@@ -98,6 +128,17 @@ public sealed class PowerHelperEngine : IDisposable
 
     public StatusSnapshot LastStatus { get; private set; }
 
+    public IReadOnlyList<string> ActiveDgpuApps
+    {
+        get
+        {
+            lock (_allowlistLock)
+            {
+                return _activeDgpuApps;
+            }
+        }
+    }
+
     public event Action<StatusSnapshot>? StatusChanged;
 
     /// <summary>Raised when a setting is changed through one surface so the other can redraw.</summary>
@@ -108,10 +149,37 @@ public sealed class PowerHelperEngine : IDisposable
     public event Action<UpdateInfo>? UpdateFound;
 
     public PowerHelperEngine(PlatformServices platform)
+        : this(platform, settingsService: null, appExitDisableDelay: null, launchGracePeriod: null)
+    {
+    }
+
+    public PowerHelperEngine(
+        PlatformServices platform,
+        SettingsService? settingsService,
+        TimeSpan? appExitDisableDelay = null,
+        TimeSpan? launchGracePeriod = null)
     {
         _platform = platform;
+        _settingsService = settingsService ?? new SettingsService();
+        _appExitDisableDelay = appExitDisableDelay ?? DefaultAppExitDisableDelay;
+        _launchGracePeriod = launchGracePeriod ?? DefaultLaunchGracePeriod;
+
         Settings = _settingsService.Load();
         StartupRegistered = _platform.Startup.Support.IsSupported && _platform.Startup.IsRegistered();
+
+        // Seed watched apps before the first policy apply so launching Power Helper while an
+        // allowlisted app is already open does not momentarily disable its GPU.
+        if (_platform.Gpu.Support.IsSupported && _platform.ProcessMonitor.Support.IsSupported)
+        {
+            _platform.ProcessMonitor.SetWatchedApps(Settings.DgpuAllowlistApps);
+            _activeDgpuApps = _platform.ProcessMonitor.GetRunningWatchedApps();
+        }
+
+        _appExitDisableTimer = new System.Threading.Timer(
+            _ => OnAppExitDisableTimerElapsed(),
+            null,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
 
         // Synchronous on purpose: no surface should be presented before the automatic policy
         // has been applied once, or the app would briefly report a state it hasn't
@@ -120,6 +188,10 @@ public sealed class PowerHelperEngine : IDisposable
         LastStatus = ReadSnapshot();
 
         _platform.PowerSource.PowerSourceChanged += OnPowerSourceChanged;
+        if (_platform.Gpu.Support.IsSupported && _platform.ProcessMonitor.Support.IsSupported)
+        {
+            _platform.ProcessMonitor.RunningWatchedAppsChanged += OnRunningWatchedAppsChanged;
+        }
 
         // Power-source transitions trigger an immediate refresh, but charge % and
         // time-to-full/empty drift continuously in between, so poll too.
@@ -173,7 +245,7 @@ public sealed class PowerHelperEngine : IDisposable
         var onBattery = _platform.PowerSource.IsOnBattery();
         var gpuPresent = _platform.Gpu.Support.IsSupported;
         var gpu = gpuPresent ? _platform.Gpu.GetState() : GpuState.NotFound;
-        return new StatusSnapshot(battery, gpu, gpuPresent, onBattery);
+        return new StatusSnapshot(battery, gpu, gpuPresent, onBattery, ActiveDgpuApps);
     }
 
     private void PublishSnapshot(StatusSnapshot snapshot)
@@ -218,6 +290,54 @@ public sealed class PowerHelperEngine : IDisposable
         _ = ApplyDesiredStateAsync();
     }
 
+    public bool AddDgpuAllowlistApp(string rawEntry)
+    {
+        var normalized = DgpuAllowlist.NormalizeEntry(rawEntry);
+        if (normalized is null)
+        {
+            return false;
+        }
+
+        if (Settings.DgpuAllowlistApps.Any(existing => DgpuAllowlist.AreEquivalent(existing, normalized)))
+        {
+            return false;
+        }
+
+        Settings.DgpuAllowlistApps.Add(normalized);
+        SyncProcessMonitorWithSettings();
+        NotifySettingsChanged();
+        return true;
+    }
+
+    public bool RemoveDgpuAllowlistApp(string entry)
+    {
+        var index = Settings.DgpuAllowlistApps.FindIndex(existing => DgpuAllowlist.AreEquivalent(existing, entry));
+        if (index < 0)
+        {
+            return false;
+        }
+
+        Settings.DgpuAllowlistApps.RemoveAt(index);
+        SyncProcessMonitorWithSettings();
+        NotifySettingsChanged();
+        return true;
+    }
+
+    private void SyncProcessMonitorWithSettings()
+    {
+        if (!_platform.Gpu.Support.IsSupported || !_platform.ProcessMonitor.Support.IsSupported)
+        {
+            return;
+        }
+
+        _platform.ProcessMonitor.SetWatchedApps(Settings.DgpuAllowlistApps);
+        var active = _platform.ProcessMonitor.GetRunningWatchedApps();
+        lock (_allowlistLock)
+        {
+            _activeDgpuApps = active;
+        }
+    }
+
     public async Task<bool> SetStartupAsync(bool enabled)
     {
         if (!_platform.Startup.Support.IsSupported)
@@ -240,7 +360,8 @@ public sealed class PowerHelperEngine : IDisposable
     /// <summary>
     /// A direct, one-off override of whatever the automatic policy last set - useful when
     /// the discrete GPU is needed right now despite being on battery. It is not sticky: the
-    /// next power-source transition re-applies the automatic policy over this choice.
+    /// next power-source transition or allowlisted-app transition re-applies the automatic
+    /// policy over this choice.
     /// </summary>
     public async Task<GpuActionResult> ToggleGpuManuallyAsync()
     {
@@ -276,36 +397,220 @@ public sealed class PowerHelperEngine : IDisposable
         }
     }
 
+    public bool CanLaunchApp(string entry) =>
+        _platform.Gpu.Support.IsSupported
+        && _platform.AppLauncher.Support.IsSupported
+        && _platform.AppLauncher.CanLaunch(entry);
+
+    /// <summary>
+    /// Enables the discrete GPU before launching <paramref name="entry"/>, so applications
+    /// that enumerate DXGI/Vulkan/CUDA adapters during startup see the adapter immediately.
+    /// Holds a short grace window while the process starts so background policy checks do not
+    /// turn the GPU back off before the process appears in the monitor.
+    /// </summary>
+    public async Task<LaunchWithDgpuResult> LaunchWithDgpuAsync(string entry)
+    {
+        if (!_platform.Gpu.Support.IsSupported || !_platform.AppLauncher.Support.IsSupported)
+        {
+            return LaunchWithDgpuResult.Unsupported;
+        }
+
+        var normalized = DgpuAllowlist.NormalizeEntry(entry);
+        if (normalized is null || !_platform.AppLauncher.CanLaunch(normalized))
+        {
+            return LaunchWithDgpuResult.InvalidApp;
+        }
+
+        if (!await _hardwareGate.WaitAsync(0).ConfigureAwait(false))
+        {
+            return LaunchWithDgpuResult.Busy;
+        }
+
+        try
+        {
+            var gpuReady = await Task.Run(() =>
+                _platform.Gpu.GetState() != GpuState.Disabled || _platform.Gpu.Enable()).ConfigureAwait(false);
+
+            if (!gpuReady)
+            {
+                PublishSnapshot(await Task.Run(ReadSnapshot).ConfigureAwait(false));
+                return LaunchWithDgpuResult.GpuEnableFailed;
+            }
+
+            lock (_allowlistLock)
+            {
+                _launchGraceUntilUtc = DateTimeOffset.UtcNow + _launchGracePeriod;
+            }
+
+            var launched = await Task.Run(() => _platform.AppLauncher.Launch(normalized)).ConfigureAwait(false);
+            if (!launched)
+            {
+                lock (_allowlistLock)
+                {
+                    _launchGraceUntilUtc = DateTimeOffset.MinValue;
+                }
+
+                // Do not leave the dGPU stranded on if the launch itself failed.
+                await Task.Run(() => ApplyGpuState(_platform.PowerSource.IsOnBattery())).ConfigureAwait(false);
+                PublishSnapshot(await Task.Run(ReadSnapshot).ConfigureAwait(false));
+                return LaunchWithDgpuResult.LaunchFailed;
+            }
+
+            if (_platform.ProcessMonitor.Support.IsSupported)
+            {
+                var active = await Task.Run(_platform.ProcessMonitor.GetRunningWatchedApps).ConfigureAwait(false);
+                lock (_allowlistLock)
+                {
+                    _activeDgpuApps = active;
+                }
+            }
+
+            // Re-evaluate once the grace window elapses in case the launched process exited
+            // immediately or spawned a different executable not in the allowlist.
+            if (!_disposed && _launchGracePeriod > TimeSpan.Zero)
+            {
+                _appExitDisableTimer.Change(_launchGracePeriod + TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan);
+            }
+
+            PublishSnapshot(await Task.Run(ReadSnapshot).ConfigureAwait(false));
+            return LaunchWithDgpuResult.Succeeded;
+        }
+        catch (Exception)
+        {
+            return LaunchWithDgpuResult.LaunchFailed;
+        }
+        finally
+        {
+            _hardwareGate.Release();
+        }
+    }
+
     // ---------------------------------------------------------------- policy
 
     private void OnPowerSourceChanged(bool onBattery) => _ = ApplyDesiredStateAsync();
 
+    private void OnRunningWatchedAppsChanged(IReadOnlyList<string> activeApps)
+    {
+        bool transitionedToActive;
+        bool transitionedToIdle;
+
+        lock (_allowlistLock)
+        {
+            var hadActive = _activeDgpuApps.Count > 0;
+            var hasActive = activeApps.Count > 0;
+
+            _activeDgpuApps = activeApps;
+            transitionedToActive = !hadActive && hasActive;
+            transitionedToIdle = hadActive && !hasActive;
+
+            if (transitionedToIdle)
+            {
+                // The app was observed running and has now exited, so no launch grace remains.
+                _launchGraceUntilUtc = DateTimeOffset.MinValue;
+            }
+        }
+
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (transitionedToActive)
+        {
+            _appExitDisableTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _ = ApplyDesiredStateAsync();
+        }
+        else if (transitionedToIdle)
+        {
+            if (_appExitDisableDelay <= TimeSpan.Zero)
+            {
+                _ = ApplyDesiredStateAsync();
+            }
+            else
+            {
+                // Brief debounce prevents flapping the PCI device if an app restarts itself
+                // (e.g. a splash screen or updater handing off to the main process).
+                _appExitDisableTimer.Change(_appExitDisableDelay, Timeout.InfiniteTimeSpan);
+                _ = RefreshStatusAsync();
+            }
+        }
+        else
+        {
+            // Active app list changed while staying non-empty (e.g. second app opened/closed):
+            // update status labels without touching hardware.
+            _ = RefreshStatusAsync();
+        }
+    }
+
+    private void OnAppExitDisableTimerElapsed()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        bool stillIdle;
+        lock (_allowlistLock)
+        {
+            stillIdle = _activeDgpuApps.Count == 0 && DateTimeOffset.UtcNow >= _launchGraceUntilUtc;
+        }
+
+        if (stillIdle)
+        {
+            _ = ApplyDesiredStateAsync();
+        }
+    }
+
     /// <summary>
-    /// Re-applies the automatic policy without blocking the caller. A request arriving while
-    /// one is running is dropped rather than queued, because the run in flight reads
-    /// <see cref="Settings"/> live and will already observe the newer values.
+    /// Re-applies the automatic policy without blocking the caller. Concurrent requests are
+    /// coalesced into a single trailing pass so a power-source or allowlisted-app transition
+    /// arriving while a status read holds the gate is never lost.
     /// </summary>
     public async Task ApplyDesiredStateAsync()
     {
-        if (!await _hardwareGate.WaitAsync(0).ConfigureAwait(false))
+        Volatile.Write(ref _applyRequested, 1);
+        if (Interlocked.CompareExchange(ref _applyLoopActive, 1, 0) != 0)
         {
             return;
         }
 
         try
         {
-            var onBattery = _platform.PowerSource.IsOnBattery();
-            await Task.Run(() => ApplyDesiredStateCore(onBattery)).ConfigureAwait(false);
-            PublishSnapshot(await Task.Run(ReadSnapshot).ConfigureAwait(false));
-        }
-        catch (Exception)
-        {
-            // Implementations already report failure through their return values; a throw
-            // here means something unexpected, and the next transition will retry.
+            while (!_disposed && Interlocked.Exchange(ref _applyRequested, 0) == 1)
+            {
+                await _hardwareGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    var onBattery = _platform.PowerSource.IsOnBattery();
+                    await Task.Run(() => ApplyDesiredStateCore(onBattery)).ConfigureAwait(false);
+                    PublishSnapshot(await Task.Run(ReadSnapshot).ConfigureAwait(false));
+                }
+                catch (Exception)
+                {
+                    // Implementations already report failure through their return values; a throw
+                    // here means something unexpected, and the next transition will retry.
+                }
+                finally
+                {
+                    _hardwareGate.Release();
+                }
+            }
         }
         finally
         {
-            _hardwareGate.Release();
+            Interlocked.Exchange(ref _applyLoopActive, 0);
+
+            // Re-check once after releasing _applyLoopActive in case another caller set
+            // _applyRequested right before the loop exited.
+            if (!_disposed && Volatile.Read(ref _applyRequested) == 1)
+            {
+                _ = ApplyDesiredStateAsync();
+            }
         }
     }
 
@@ -325,7 +630,17 @@ public sealed class PowerHelperEngine : IDisposable
             return;
         }
 
-        var shouldDisable = Settings.AutoDisableDgpuOnBattery && onBattery;
+        var policyWantsDisable = onBattery
+            ? Settings.AutoDisableDgpuOnBattery
+            : Settings.AutoDisableDgpuOnAc;
+
+        bool keepOnForApp;
+        lock (_allowlistLock)
+        {
+            keepOnForApp = _activeDgpuApps.Count > 0 || DateTimeOffset.UtcNow < _launchGraceUntilUtc;
+        }
+
+        var shouldDisable = policyWantsDisable && !keepOnForApp;
         var currentState = _platform.Gpu.GetState();
 
         if (shouldDisable && currentState != GpuState.Disabled)
@@ -466,6 +781,9 @@ public sealed class PowerHelperEngine : IDisposable
 
         _disposed = true;
         _pollTimer.Dispose();
+        _appExitDisableTimer.Dispose();
+        _platform.ProcessMonitor.RunningWatchedAppsChanged -= OnRunningWatchedAppsChanged;
+        _platform.ProcessMonitor.Dispose();
         _platform.PowerSource.PowerSourceChanged -= OnPowerSourceChanged;
         _platform.PowerSource.Dispose();
         _hardwareGate.Dispose();

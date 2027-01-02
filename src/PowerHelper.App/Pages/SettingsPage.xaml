@@ -106,8 +106,63 @@
 
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14" Padding="50,14,16,14">
                         <VerticalStackLayout Grid.Column="0" VerticalOptions="Center">
+                            <Label Text="Keep the discrete GPU off on AC power" Style="{StaticResource RowTitleStyle}" />
+                            <Label x:Name="GpuOnAcDescription"
+                                   Text="Keeps the discrete GPU off even while plugged in, turning it on only for apps in your list below (or via manual override). Restores on exit."
+                                   Style="{StaticResource RowDescriptionStyle}" />
+                        </VerticalStackLayout>
+                        <Switch x:Name="AutoDisableGpuOnAcSwitch"
+                                Grid.Column="1"
+                                VerticalOptions="Center"
+                                SemanticProperties.Description="Keep the discrete GPU off on AC power"
+                                Toggled="OnAutoDisableGpuOnAcToggled" />
+                    </Grid>
+
+                    <BoxView Style="{StaticResource DividerStyle}" />
+
+                    <VerticalStackLayout Padding="50,14,16,14" Spacing="10">
+                        <VerticalStackLayout>
+                            <Label Text="Apps that automatically enable the discrete GPU" Style="{StaticResource RowTitleStyle}" />
+                            <Label x:Name="AllowlistDescription"
+                                   Text="Enables the discrete GPU when any listed app launches, and turns it back off once the last one closes. Add a full .exe path to also launch it with the GPU pre-enabled."
+                                   Style="{StaticResource RowDescriptionStyle}" />
+                        </VerticalStackLayout>
+
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <Entry x:Name="AllowlistEntry"
+                                   Grid.Column="0"
+                                   Placeholder="Process name (e.g. blender.exe) or path"
+                                   FontSize="13"
+                                   VerticalOptions="Center"
+                                   SemanticProperties.Description="Process name or executable path to add to discrete GPU allowlist"
+                                   Completed="OnAddAllowlistAppClicked" />
+                            <Button x:Name="AddAllowlistButton"
+                                    Grid.Column="1"
+                                    Text="Add"
+                                    VerticalOptions="Center"
+                                    SemanticProperties.Description="Add app to discrete GPU allowlist"
+                                    Clicked="OnAddAllowlistAppClicked" />
+                            <Button x:Name="BrowseAllowlistButton"
+                                    Grid.Column="2"
+                                    Text="Browse…"
+                                    VerticalOptions="Center"
+                                    SemanticProperties.Description="Browse for an executable to add to discrete GPU allowlist"
+                                    Clicked="OnBrowseAllowlistAppClicked" />
+                        </Grid>
+
+                        <Label x:Name="AllowlistEmptyLabel"
+                               Text="No apps added yet."
+                               Style="{StaticResource CaptionStyle}" />
+
+                        <VerticalStackLayout x:Name="AllowlistList" Spacing="8" />
+                    </VerticalStackLayout>
+
+                    <BoxView Style="{StaticResource DividerStyle}" />
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14" Padding="50,14,16,14">
+                        <VerticalStackLayout Grid.Column="0" VerticalOptions="Center">
                             <Label Text="Override right now" Style="{StaticResource RowTitleStyle}" />
-                            <Label Text="A one-off change that isn't remembered — the next time you plug or unplug, the setting above takes over again."
+                            <Label Text="A one-off change that isn't remembered — the next time you plug or unplug, or when an allowlisted app starts or closes, the setting above takes over again."
                                    Style="{StaticResource RowDescriptionStyle}" />
                         </VerticalStackLayout>
                         <Button x:Name="ManualGpuButton"

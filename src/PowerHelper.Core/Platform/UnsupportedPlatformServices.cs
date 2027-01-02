@@ -33,7 +33,9 @@ public static class UnsupportedPlatform
         new UnsupportedBatteryConservationController(reason),
         new UnknownBatteryReader(),
         new NoPowerSourceMonitor(),
-        new UnsupportedStartupManager(reason));
+        new UnsupportedStartupManager(reason),
+        new UnsupportedAppProcessMonitor(reason),
+        new UnsupportedAppLauncher(reason));
 }
 
 public sealed class UnsupportedGpuController(string reason) : IGpuController
@@ -120,4 +122,34 @@ public sealed class UnsupportedStartupManager(string reason) : IStartupManager
     public bool Register() => false;
 
     public bool Unregister() => false;
+}
+
+public sealed class UnsupportedAppProcessMonitor(string reason) : IAppProcessMonitor
+{
+    public CapabilitySupport Support { get; } = CapabilitySupport.Unavailable(reason);
+
+    public event Action<IReadOnlyList<string>>? RunningWatchedAppsChanged
+    {
+        add { }
+        remove { }
+    }
+
+    public void SetWatchedApps(IReadOnlyList<string> apps)
+    {
+    }
+
+    public IReadOnlyList<string> GetRunningWatchedApps() => [];
+
+    public void Dispose()
+    {
+    }
+}
+
+public sealed class UnsupportedAppLauncher(string reason) : IAppLauncher
+{
+    public CapabilitySupport Support { get; } = CapabilitySupport.Unavailable(reason);
+
+    public bool CanLaunch(string entry) => false;
+
+    public bool Launch(string entry) => false;
 }

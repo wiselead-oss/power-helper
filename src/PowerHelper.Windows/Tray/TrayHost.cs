@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 using PowerHelper.Core;
+using PowerHelper.Models;
 using PowerHelper.Services;
 using PowerHelper.Abstractions;
 using PowerHelper.Windows;
@@ -33,8 +34,10 @@ public sealed class TrayHost : IDisposable
     private ToolStripLabel _batteryLabel = null!;
     private ToolStripLabel _gpuLabel = null!;
     private ToolStripMenuItem _manualGpuItem = null!;
+    private ToolStripMenuItem _launchWithGpuItem = null!;
     private ToolStripMenuItem _automaticItem = null!;
     private ToolStripMenuItem _autoDisableItem = null!;
+    private ToolStripMenuItem _autoDisableOnAcItem = null!;
     private ToolStripMenuItem _powerPlanItem = null!;
     private ToolStripMenuItem _batteryConservationItem = null!;
     private ToolStripMenuItem _refreshRateItem = null!;
@@ -159,7 +162,16 @@ public sealed class TrayHost : IDisposable
             Enabled = _engine.GpuSupport.IsSupported,
         };
 
+        _launchWithGpuItem = new ToolStripMenuItem("Launch with dGPU")
+        {
+            Enabled = _engine.GpuSupport.IsSupported && _engine.AppLauncherSupport.IsSupported,
+        };
+
         _autoDisableItem = new ToolStripMenuItem("Disable discrete GPU", null, OnToggleAutoDisable)
+        {
+            Enabled = _engine.GpuSupport.IsSupported,
+        };
+        _autoDisableOnAcItem = new ToolStripMenuItem("Keep discrete GPU off on AC", null, OnToggleAutoDisableOnAc)
         {
             Enabled = _engine.GpuSupport.IsSupported,
         };
@@ -204,7 +216,9 @@ public sealed class TrayHost : IDisposable
         _menu.Items.Add(_gpuLabel);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_manualGpuItem);
+        _menu.Items.Add(_launchWithGpuItem);
         _menu.Items.Add(_automaticItem);
+        _menu.Items.Add(_autoDisableOnAcItem);
         _menu.Items.Add(_batteryConservationItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_lowBatteryItem);
@@ -279,8 +293,10 @@ public sealed class TrayHost : IDisposable
         }
         else
         {
-            var power = snapshot.OnBattery ? "on battery" : "on AC power";
-            _gpuLabel.Text = $"Discrete GPU: {(snapshot.GpuEnabled ? "on" : "off")} ({power})";
+            var reason = snapshot.GpuEnabled && snapshot.ActiveDgpuApps.Count > 0
+                ? FormatActiveApps(snapshot.ActiveDgpuApps)
+                : (snapshot.OnBattery ? "on battery" : "on AC power");
+            _gpuLabel.Text = $"Discrete GPU: {(snapshot.GpuEnabled ? "on" : "off")} ({reason})";
             _manualGpuItem.Text = snapshot.GpuEnabled ? "Disable dGPU now" : "Enable dGPU now";
         }
 
@@ -292,6 +308,12 @@ public sealed class TrayHost : IDisposable
         {
             renderer.Apply(_trayIcon, FormatIconText(battery));
         }
+    }
+
+    private static string FormatActiveApps(IReadOnlyList<string> activeApps)
+    {
+        var first = DgpuAllowlist.GetDisplayName(activeApps[0]);
+        return activeApps.Count == 1 ? first : $"{first} +{activeApps.Count - 1}";
     }
 
     private static string FormatIconText(BatteryStatus battery)
@@ -312,6 +334,7 @@ public sealed class TrayHost : IDisposable
         var settings = _engine.Settings;
 
         _autoDisableItem.Checked = settings.AutoDisableDgpuOnBattery;
+        _autoDisableOnAcItem.Checked = settings.AutoDisableDgpuOnAc;
         _powerPlanItem.Checked = settings.AutoSwitchPowerPlanOnBattery;
         _batteryConservationItem.Checked = settings.BatteryConservationModeEnabled;
         _refreshRateItem.Checked = settings.ThrottleRefreshRateOnBattery;
@@ -321,9 +344,36 @@ public sealed class TrayHost : IDisposable
         _lowBatteryItem.Text = $"Warn at {settings.LowBatteryWarningThresholdPercent}% battery";
         _startupItem.Checked = _engine.StartupRegistered;
 
+        RebuildLaunchSubmenu(settings.DgpuAllowlistApps);
+
         _updateItem.Text = _engine.AvailableUpdate is { } update
             ? $"Update available: v{update.LatestVersion}"
             : "Check for updates…";
+    }
+
+    private void RebuildLaunchSubmenu(IReadOnlyList<string> allowlistApps)
+    {
+        _launchWithGpuItem.DropDownItems.Clear();
+
+        var launchable = allowlistApps.Where(_engine.CanLaunchApp).ToList();
+        if (launchable.Count == 0)
+        {
+            _launchWithGpuItem.DropDownItems.Add(new ToolStripMenuItem("Add an .exe path in Settings…")
+            {
+                Enabled = false,
+            });
+        }
+        else
+        {
+            foreach (var entry in launchable)
+            {
+                var captured = entry;
+                _launchWithGpuItem.DropDownItems.Add(
+                    new ToolStripMenuItem(DgpuAllowlist.GetDisplayName(captured), null, (_, _) => OnLaunchAppWithGpuClicked(captured)));
+            }
+        }
+
+        ApplyThemeCore();
     }
 
     // ---------------------------------------------------------------- notifications
@@ -367,9 +417,30 @@ public sealed class TrayHost : IDisposable
         }
     }
 
+    private async void OnLaunchAppWithGpuClicked(string entry)
+    {
+        var result = await _engine.LaunchWithDgpuAsync(entry);
+        var name = DgpuAllowlist.GetDisplayName(entry);
+
+        if (result == LaunchWithDgpuResult.GpuEnableFailed)
+        {
+            ShowBalloon("Couldn't enable discrete GPU", $"Windows refused the device change before launching {name}.");
+        }
+        else if (result is LaunchWithDgpuResult.LaunchFailed or LaunchWithDgpuResult.InvalidApp)
+        {
+            ShowBalloon("Couldn't launch app", $"Failed to start {name}. Check that the executable path still exists.");
+        }
+    }
+
     private void OnToggleAutoDisable(object? sender, EventArgs e)
     {
         _engine.Settings.AutoDisableDgpuOnBattery = !_engine.Settings.AutoDisableDgpuOnBattery;
+        _engine.NotifySettingsChanged();
+    }
+
+    private void OnToggleAutoDisableOnAc(object? sender, EventArgs e)
+    {
+        _engine.Settings.AutoDisableDgpuOnAc = !_engine.Settings.AutoDisableDgpuOnAc;
         _engine.NotifySettingsChanged();
     }
 
